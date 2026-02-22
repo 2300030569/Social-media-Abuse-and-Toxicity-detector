@@ -18,7 +18,31 @@ import { FileUpload } from './components/FileUpload';
 import { SettingsPanel } from './components/SettingsPanel';
 import type { AnalyzeMetadata } from './types';
 
+// Auto-detect if running on GitHub Pages (no backend available)
+const IS_GITHUB_PAGES = !window.location.hostname.includes('localhost') && !window.location.hostname.includes('127.0.0.1');
 const API_URL = 'http://localhost:8000/analyze';
+
+// ── Mock inference for demo/GitHub Pages mode ─────────────
+const TOXIC_WORDS: Record<string, number> = {
+  kill:9, murder:9, hate:8, threat:7, stupid:7, idiot:7, worthless:8,
+  trash:8, garbage:7, die:8, destroy:7, attack:8, hurt:7, racist:9,
+  moron:7, loser:6, waste:7, freak:6, ugly:5, dumb:6, shut:4,
+};
+async function mockInfer(text: string): Promise<{ risk_score:number; labels:Record<string,number>; highlights:string[]; processing_time_ms:number }> {
+  await new Promise(r => setTimeout(r, 60 + Math.random() * 40));
+  const words = text.toLowerCase().match(/\b\w+\b/g) ?? [];
+  let maxScore = 0;
+  const highlights: string[] = [];
+  words.forEach(w => { if (TOXIC_WORDS[w]) { maxScore = Math.max(maxScore, TOXIC_WORDS[w]); highlights.push(w); } });
+  const risk_score = Math.min(98, maxScore * 10 + (highlights.length > 1 ? 8 : 0));
+  const t = risk_score / 100;
+  return {
+    risk_score,
+    labels: { Threat: +(t*0.8).toFixed(3), 'Hate Speech': +(t*0.6).toFixed(3), Insult: +(t*0.9).toFixed(3), Obscenity: +(t*0.4).toFixed(3), Sarcasm: +((t*0.2)+0.03).toFixed(3) },
+    highlights: [...new Set(highlights)],
+    processing_time_ms: 60 + Math.random() * 40,
+  };
+}
 
 interface HistoryPoint { index: number; score: number; }
 interface SessionEntry { text: string; score: number; ts: string; }
@@ -64,23 +88,30 @@ function App() {
     setSession(prev => [{ text: inputText.slice(0, 60), score: data.risk_score, ts }, ...prev].slice(0, 30));
   }, [threshold]);
 
-  const analyzeText = useCallback(async (inputStr: string) => {
-    if (!inputStr.trim()) { setMetadata(null); return; }
-    setIsAnalyzing(true);
-    try {
-      const ctrl = new AbortController();
-      const tid = setTimeout(() => ctrl.abort(), 5000);
-      const res = await fetch(API_URL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: inputStr, threshold }),
-        signal: ctrl.signal,
-      });
-      clearTimeout(tid);
-      if (res.ok) { const data: AnalyzeMetadata = await res.json(); recordResult(data, inputStr); }
-    } catch (err) { console.error('API error', err); }
-    finally { setIsAnalyzing(false); }
-  }, [threshold, recordResult]);
+    const analyzeText = useCallback(async (inputStr: string) => {
+        if (!inputStr.trim()) { setMetadata(null); return; }
+        setIsAnalyzing(true);
+        try {
+            let data: AnalyzeMetadata;
+            if (IS_GITHUB_PAGES) {
+                data = await mockInfer(inputStr) as AnalyzeMetadata;
+            } else {
+                const ctrl = new AbortController();
+                const tid  = setTimeout(() => ctrl.abort(), 5000);
+                const res  = await fetch(API_URL, {
+                    method:  'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body:    JSON.stringify({ text: inputStr, threshold }),
+                    signal:  ctrl.signal,
+                });
+                clearTimeout(tid);
+                if (!res.ok) return;
+                data = await res.json();
+            }
+            recordResult(data, inputStr);
+        } catch (err) { console.error('API error', err); }
+        finally { setIsAnalyzing(false); }
+    }, [threshold, recordResult]);
 
   useEffect(() => {
     if (isSimulating || leftTab !== 'text') return;
